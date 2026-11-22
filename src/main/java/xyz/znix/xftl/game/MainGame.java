@@ -100,24 +100,18 @@ public class MainGame implements Game {
 
         profile = loadProfile();
 
-        // Use the size the player picked in the display options, if this
-        // screen still has it. Otherwise (on a smaller screen, say) it stays
-        // at the recommended size, and that's what's remembered instead.
+        // Use the size the player picked in the display options (or wrote
+        // in the profile) as it is, whatever the screen's size, unless it's
+        // too small for the interface.
         if (gc.isDefaultSize() && profile.getDisplayWindowSize() != null) {
             kotlin.Pair<Integer, Integer> size = profile.getDisplayWindowSize();
-            DisplayMode saved = null;
-            for (DisplayMode mode : gc.getDisplayModes()) {
-                if (mode.getWindowWidth() == size.getFirst() && mode.getWindowHeight() == size.getSecond()) {
-                    saved = mode;
-                    break;
-                }
-            }
-            if (saved != null) {
+            DisplayMode saved = gc.displayModeForWindow(size.getFirst(), size.getSecond());
+            if (saved != null && saved.isLargeEnough()) {
                 gc.setDisplay(saved);
-            } else {
-                System.out.println("The saved display size (a " + size.getFirst() + "x" + size.getSecond()
-                        + " window) doesn't fit this screen, using the recommended size");
-                profile.setDisplayWindowSize(null);
+            } else if (saved != null) {
+                System.out.println("The saved display size (" + saved.getPixelWidth() + "x" + saved.getPixelHeight()
+                        + ") is smaller than the interface needs (" + ScreenTooSmallState.MIN_WIDTH + "x"
+                        + ScreenTooSmallState.MIN_HEIGHT + "), using the default size");
             }
         }
 

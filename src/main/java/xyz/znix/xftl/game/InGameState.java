@@ -35,6 +35,7 @@ import xyz.znix.xftl.shipgen.ShipGenerator;
 import xyz.znix.xftl.shipgen.ShipScaling;
 import xyz.znix.xftl.sys.GameContainer;
 import xyz.znix.xftl.sys.Input;
+import xyz.znix.xftl.sys.ResizedContainer;
 import xyz.znix.xftl.sys.ResourceContext;
 import xyz.znix.xftl.systems.*;
 import xyz.znix.xftl.ui.SpecDeserialiser;
@@ -144,10 +145,15 @@ public class InGameState extends MainGame.GameState {
 
     private final Point playerShipOffset = new Point(0, 0);
 
-    // The size of the screen, set while rendering, for the projectiles
-    // flying across it (see getPlayerSpaceScreen)
-    private int screenWidth = 1920;
-    private int screenHeight = 1080;
+    // How many times bigger the ships are drawn, and the size of the
+    // screen in their space, set while rendering (see getViewScale)
+    private float viewScale = 1f;
+    private float viewWidth = 1920;
+    private float viewHeight = 1080;
+
+    // The ships are drawn into this, to scale them up (see getViewScale).
+    // It's shared, as there's only ever one game drawn at once.
+    private static final ViewLayer VIEW_LAYER = new ViewLayer();
 
     /**
      * The quest events that couldn't be fit in the current sector,
@@ -694,13 +700,49 @@ public class InGameState extends MainGame.GameState {
     }
 
     /**
-     * The room of [ship], drawn at [shipPos] on the screen, that the mouse
+     * How many times bigger the ships (the player's, the enemies' windows,
+     * and everything in and between them) are drawn than the interface: on
+     * a screen bigger than 1920x1080, the interface is drawn at the screen's
+     * own resolution (see LWJGLGameContainer.gameSizeFor), but the ships are
+     * scaled up so they're as big, and where they are, as on one that size.
+     * Their positions (such as getEnemyPosition) are in their own space,
+     * this many times smaller than the screen; see toViewX and toViewY for
+     * the mouse's position in it.
+     */
+    public float getViewScale() {
+        return viewScale;
+    }
+
+    /** The screen's [screenX] in the ships' space (see getViewScale). */
+    public int toViewX(int screenX) {
+        return (int) Math.floor(screenX / viewScale);
+    }
+
+    /** The screen's [screenY] in the ships' space (see getViewScale). */
+    public int toViewY(int screenY) {
+        return (int) Math.floor(screenY / viewScale);
+    }
+
+    // Draw [draw] in the ships' space, scaled up (see getViewScale)
+    private void drawInView(Runnable draw) {
+        if (viewScale == 1f) {
+            draw.run();
+            return;
+        }
+        VIEW_LAYER.draw(viewWidth, viewHeight, () -> {
+            draw.run();
+            return kotlin.Unit.INSTANCE;
+        });
+    }
+
+    /**
+     * The room of [ship], drawn at [shipPos] (in the ships' space), that the mouse
      * is over, if any.
      */
     @Nullable
     private Room roomUnderMouse(GameContainer container, Ship ship, IPoint shipPos) {
-        tempPoint.setX(container.getInput().getMouseX());
-        tempPoint.setY(container.getInput().getMouseY());
+        tempPoint.setX(toViewX(container.getInput().getMouseX()));
+        tempPoint.setY(toViewY(container.getInput().getMouseY()));
         tempPoint.minusAssign(shipPos);
         ship.screenPosToShipPos(tempPoint);
 
@@ -757,8 +799,11 @@ public class InGameState extends MainGame.GameState {
     @Override
     public void render(@NotNull GameContainer container, @NotNull Graphics g) throws SlickException {
         g.clear(Colour.black);
-        screenWidth = container.getWidth();
-        screenHeight = container.getHeight();
+        viewScale = Math.max(1f, Math.min(container.getWidth() / 1920f, container.getHeight() / 1080f));
+        viewWidth = container.getWidth() / viewScale;
+        viewHeight = container.getHeight() / viewScale;
+        GameContainer viewContainer = viewScale == 1f ? container
+                : new ResizedContainer(container, (int) viewWidth, (int) viewHeight);
 
         currentBeacon.getEnvironment(this).renderBackground(container, g);
 
@@ -767,7 +812,7 @@ public class InGameState extends MainGame.GameState {
         // middle of the screen.
         if (getEnemy() == null && getWingmen().isEmpty()) {
             int hullCentre = player.getHullOffset().getX() + player.getHullImage().getWidth() / 2;
-            playerShipOffset.setX(container.getWidth() / 2 - hullCentre);
+            playerShipOffset.setX(viewContainer.getWidth() / 2 - hullCentre);
         } else if (player.getType().getShipSize() > 1) {
             // Ships bigger than vanilla can fight several enemy ships at
             // once, so they stay in the same place to leave room for their
@@ -783,36 +828,40 @@ public class InGameState extends MainGame.GameState {
         playerShipOffset.setY(170);
 
         // Get the player's ship away from the top UI
-        g.pushTransform();
-        g.translate(playerShipOffset.getX(), playerShipOffset.getY());
-        player.render(g, true, hoveredRoom);
-        // Some modded ships don't have a weapons system, or have several
-        for (Weapons weapons : player.getWeaponSystems()) {
-            player.renderTargeting(g, weapons.getSelectedTargets());
-        }
-        g.popTransform();
+        drawInView(() -> {
+            g.pushTransform();
+            g.translate(playerShipOffset.getX(), playerShipOffset.getY());
+            player.render(g, true, hoveredRoom);
+            // Some modded ships don't have a weapons system, or have several
+            for (Weapons weapons : player.getWeaponSystems()) {
+                player.renderTargeting(g, weapons.getSelectedTargets());
+            }
+            g.popTransform();
+        });
 
         shipUI.render(container, g);
 
         // The windows of the ships the player's facing. If one's neutral but
         // the player still has crew inside, they can see inside, to control
         // and recover them.
-        for (Opponent opponent : opponents) {
-            opponent.getUi().render(container, g, hoveredRoom, opponent.isInteriorVisible(player), opponent.getHostile());
-        }
+        drawInView(() -> {
+            for (Opponent opponent : opponents) {
+                opponent.getUi().render(viewContainer, g, hoveredRoom, opponent.isInteriorVisible(player), opponent.getHostile());
+            }
 
-        // The ships jumping away (see JumpAwayEffect)
-        for (JumpAwayEffect effect : jumpAwayEffects) {
-            effect.update(renderingDeltaTime);
-            effect.render();
-        }
-        jumpAwayEffects.removeIf(JumpAwayEffect::isFinished);
+            // The ships jumping away (see JumpAwayEffect)
+            for (JumpAwayEffect effect : jumpAwayEffects) {
+                effect.update(renderingDeltaTime);
+                effect.render();
+            }
+            jumpAwayEffects.removeIf(JumpAwayEffect::isFinished);
 
-        // The player's combined beams' long aiming lines, over all the enemy
-        // windows they go through (see HostileShipUI.renderLongBeamTargeting)
-        for (Opponent opponent : opponents) {
-            opponent.getUi().renderLongBeamTargeting(g);
-        }
+            // The player's combined beams' long aiming lines, over all the enemy
+            // windows they go through (see HostileShipUI.renderLongBeamTargeting)
+            for (Opponent opponent : opponents) {
+                opponent.getUi().renderLongBeamTargeting(g);
+            }
+        });
 
         shipUI.renderCrewSelection(g);
 
@@ -2427,7 +2476,7 @@ public class InGameState extends MainGame.GameState {
     public int[] getPlayerSpaceScreen() {
         int x = playerShipOffset.getX();
         int y = playerShipOffset.getY();
-        return new int[]{-x, -y, screenWidth - x, screenHeight - y};
+        return new int[]{-x, -y, (int) viewWidth - x, (int) viewHeight - y};
     }
 
     public Ship getPlayer() {

@@ -18,6 +18,15 @@
             <widget type="button" pTop="45" pLeft="15" id="keybinds">
                 <widget type="label" text="configure_controls"/>
             </widget>
+
+            <!-- The jump map's toggles (see JumpWindow), whose labels say
+                 whether they're on (see OptionsWindow) -->
+            <widget type="button" pTop="85" pLeft="15" pRight="15" id="mapAllConnections">
+                <widget type="label" text="noloc:" id="mapAllConnectionsLabel"/>
+            </widget>
+            <widget type="button" pTop="125" pLeft="15" pRight="15" id="mapFleetForecast">
+                <widget type="label" text="noloc:" id="mapFleetForecastLabel"/>
+            </widget>
         </widget>
 
         <widget type="window" w="400" h="150" pLeft="0" pTop="300" pBottom="0">

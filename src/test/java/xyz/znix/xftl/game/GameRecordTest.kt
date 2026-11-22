@@ -56,6 +56,17 @@ class GameRecordTest {
     }
 
     @Test
+    fun theMapOptionsAreSavedWithTheProfile() {
+        val profile = SaveProfile.createBlank()
+        assertEquals(false, SaveProfile.fromDocument(profile.save()).mapShowAllConnections)
+        profile.mapShowAllConnections = true
+        profile.mapShowFleetForecast = true
+        val loaded = SaveProfile.fromDocument(profile.save())
+        assertEquals(true, loaded.mapShowAllConnections)
+        assertEquals(true, loaded.mapShowFleetForecast)
+    }
+
+    @Test
     fun theStatsAreSavedWithTheGame() {
         val kit = InGameTest()
         val stats = kit.state.stats

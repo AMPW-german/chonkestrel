@@ -35,17 +35,42 @@ class LWJGLGameContainer(private val game: Game) : GameContainer {
         const val UNFOCUSED_FPS = 20.0
 
         /**
-         * The game sizes offered in the display options, if they fit: none
-         * smaller than the big ships' interface needs (1920x1080), and at
-         * most MAX_DISPLAY_MODES of them.
+         * The popular game sizes offered in the display options (after the
+         * main screen's own), if the screen's that big: none smaller than
+         * the big ships' interface needs (1920x1080), and at most
+         * MAX_DISPLAY_MODES of them.
          */
         val DISPLAY_SIZES = listOf(
             1920 to 1080, 1920 to 1200, 2048 to 1152, 2560 to 1080, 2560 to 1440, 2560 to 1600,
-            2880 to 1620, 2880 to 1800, 3200 to 1800, 3440 to 1440, 3840 to 2160, 3840 to 2400,
-            5120 to 2160, 5120 to 2880,
+            2880 to 1620, 2880 to 1800, 3200 to 1800, 3440 to 1440, 3840 to 1080, 3840 to 1600,
+            3840 to 2160, 3840 to 2400, 5120 to 1440, 5120 to 2160, 5120 to 2880,
         )
         const val MAX_DISPLAY_MODES = 15
+
+        private val IS_MAC = System.getProperty("os.name").contains("Mac OS")
+
+        /**
+         * The game's size for [pixelWidth] by [pixelHeight] screen pixels: the
+         * interface is laid out for 1920x1080, so on anything at least twice
+         * that it's scaled up by as many whole times as fit, and the rest of the
+         * room is the game's. Only whole scales keep the pixel art sharp: each of
+         * its pixels is a square of screen pixels, all the same size (at 4/3,
+         * say, some would be one screen pixel wide and others two). So, from
+         * 1920x1080 up to just under 3840x2160, it's drawn at the screen's own
+         * resolution, a game pixel to a screen pixel, with a bigger game area.
+         */
+        fun gameSizeFor(pixelWidth: Int, pixelHeight: Int): Pair<Int, Int> {
+            val scale = minOf(pixelWidth / 1920, pixelHeight / 1080).coerceAtLeast(1)
+            return pixelWidth / scale to pixelHeight / scale
+        }
     }
+
+    /**
+     * The size of the window's title bar and borders (left, top, right,
+     * bottom), from when it was made, as it may not have them now (see
+     * setDisplay).
+     */
+    private var decoratedFrame = IntArray(4)
 
     private lateinit var lwjglInput: LWJGLInput
     override val input: Input get() = lwjglInput
@@ -130,10 +155,12 @@ class LWJGLGameContainer(private val game: Game) : GameContainer {
             val handles = (0 until monitors.limit()).map { monitors[it] }.sortedBy { it != primary }
             // In pixels: on a high-DPI screen (such as a Mac's Retina
             // display) the video mode is in points, each several pixels,
-            // and the game can use them all (see fitMonitorWorkArea)
+            // and the game can use them all (see fitMonitorWorkArea).
+            // Elsewhere (such as Windows with its display scaling) the
+            // video mode's already in pixels.
             return handles.mapNotNull { monitor ->
                 val mode = glfwGetVideoMode(monitor) ?: return@mapNotNull null
-                val scale = stackPush().use { stack ->
+                val scale = if (!IS_MAC) 1f else stackPush().use { stack ->
                     val xScale = stack.mallocFloat(1)
                     val yScale = stack.mallocFloat(1)
                     glfwGetMonitorContentScale(monitor, xScale, yScale)
@@ -218,6 +245,15 @@ class LWJGLGameContainer(private val game: Game) : GameContainer {
         }
         if (window == NULL)
             throw RuntimeException("Failed to create the GLFW window: the graphics driver may not support OpenGL 3.3")
+
+        stackPush().use { stack ->
+            val left = stack.mallocInt(1)
+            val top = stack.mallocInt(1)
+            val right = stack.mallocInt(1)
+            val bottom = stack.mallocInt(1)
+            glfwGetWindowFrameSize(window, left, top, right, bottom)
+            decoratedFrame = intArrayOf(left[0], top[0], right[0], bottom[0])
+        }
 
         // A window that's been shrunk to fit is placed in the work area
         // instead, clear of the taskbar
@@ -310,90 +346,107 @@ class LWJGLGameContainer(private val game: Game) : GameContainer {
         }
 
     /**
-     * The room for the window's content in the main screen's work area (in
-     * its units), and how many pixels each unit is.
-     */
-    private fun windowRoom(): Triple<Int, Int, Float> = stackPush().use { stack ->
-        val areaX = stack.mallocInt(1)
-        val areaY = stack.mallocInt(1)
-        val areaWidth = stack.mallocInt(1)
-        val areaHeight = stack.mallocInt(1)
-        glfwGetMonitorWorkarea(glfwGetPrimaryMonitor(), areaX, areaY, areaWidth, areaHeight)
-        val left = stack.mallocInt(1)
-        val top = stack.mallocInt(1)
-        val right = stack.mallocInt(1)
-        val bottom = stack.mallocInt(1)
-        glfwGetWindowFrameSize(window, left, top, right, bottom)
-        Triple(areaWidth[0] - left[0] - right[0], areaHeight[0] - top[0] - bottom[0], primaryMonitorScale())
-    }
-
-    /**
      * How many pixels each of the main screen's units is: the window's put
-     * on that screen (see fitMonitorWorkArea), whichever it starts on.
+     * on that screen (see fitMonitorWorkArea), whichever it starts on. Only
+     * a Mac's window is in points; elsewhere (even with Windows' display
+     * scaling) it's in pixels.
      */
-    private fun primaryMonitorScale(): Float = stackPush().use { stack ->
+    private fun primaryMonitorScale(): Float = if (!IS_MAC) 1f else stackPush().use { stack ->
         val xScale = stack.mallocFloat(1)
         val yScale = stack.mallocFloat(1)
         glfwGetMonitorContentScale(glfwGetPrimaryMonitor(), xScale, yScale)
         minOf(xScale[0], yScale[0]).coerceAtLeast(1f)
     }
 
+    // The display mode last picked (see setDisplay), so a size from the
+    // profile that isn't one of the usual ones is still listed
+    private var appliedMode: DisplayMode? = null
+
     override val displayModes: List<DisplayMode>
         get() {
-            val (roomWidth, roomHeight, scale) = windowRoom()
-            val retina = scale > 1f
+            val scale = primaryMonitorScale()
+            val screen = screens.firstOrNull()
             val modes = ArrayList<DisplayMode>()
             startingMode?.let { modes += it }
-            // Each size is in the screen's pixels, drawn a game pixel to a
-            // screen pixel, in a window that many screen units big
-            for ((w, h) in DISPLAY_SIZES) {
-                val windowWidth = kotlin.math.ceil(w / scale).toInt()
-                val windowHeight = kotlin.math.ceil(h / scale).toInt()
-                if (windowWidth > roomWidth || windowHeight > roomHeight)
+            appliedMode?.let { modes += it }
+            // The main screen's own resolution first, then the popular ones,
+            // if the screen's that big. They needn't fit beside the taskbar
+            // and title bar: a window that doesn't is borderless instead.
+            val sizes = listOfNotNull(screen?.let { it.width to it.height }) + DISPLAY_SIZES
+            for ((w, h) in sizes) {
+                if (screen != null && (w > screen.width || h > screen.height))
                     continue
-                val (gameWidth, gameHeight) = gameSizeFor(w, h)
-                modes += DisplayMode(gameWidth, gameHeight, windowWidth, windowHeight, w, h, retina, false)
+                val mode = modeForPixels(w, h, scale)
+                if (mode.isLargeEnough)
+                    modes += mode
             }
             val unique = ArrayList<DisplayMode>()
             for (mode in modes) {
                 if (unique.none { it.windowWidth == mode.windowWidth && it.windowHeight == mode.windowHeight })
                     unique += mode
             }
-            return unique.take(MAX_DISPLAY_MODES)
+            return unique.take(MAX_DISPLAY_MODES).map {
+                it.copy(native = screen != null && it.pixelWidth == screen.width && it.pixelHeight == screen.height)
+            }
         }
 
+    override fun displayModeForWindow(windowWidth: Int, windowHeight: Int): DisplayMode {
+        val scale = primaryMonitorScale()
+        val pixelWidth = kotlin.math.round(windowWidth * scale).toInt()
+        val pixelHeight = kotlin.math.round(windowHeight * scale).toInt()
+        val (gameWidth, gameHeight) = gameSizeFor(pixelWidth, pixelHeight)
+        return DisplayMode(gameWidth, gameHeight, windowWidth, windowHeight, pixelWidth, pixelHeight, scale > 1f, false)
+    }
+
     /**
-     * The game's size for [pixelWidth] by [pixelHeight] screen pixels: the
-     * interface is laid out for 1920x1080, so on anything bigger it's scaled
-     * up as far as it fits, and the rest of the room is the game's.
+     * [pixelWidth] by [pixelHeight] of the screen's pixels, drawn a game
+     * pixel to a screen pixel, in a window that many screen units big.
      */
-    private fun gameSizeFor(pixelWidth: Int, pixelHeight: Int): Pair<Int, Int> {
-        val scale = minOf(pixelWidth / 1920f, pixelHeight / 1080f).coerceAtLeast(1f)
-        return kotlin.math.round(pixelWidth / scale).toInt() to kotlin.math.round(pixelHeight / scale).toInt()
+    private fun modeForPixels(pixelWidth: Int, pixelHeight: Int, scale: Float): DisplayMode {
+        val windowWidth = kotlin.math.ceil(pixelWidth / scale).toInt()
+        val windowHeight = kotlin.math.ceil(pixelHeight / scale).toInt()
+        val (gameWidth, gameHeight) = gameSizeFor(pixelWidth, pixelHeight)
+        return DisplayMode(gameWidth, gameHeight, windowWidth, windowHeight, pixelWidth, pixelHeight, scale > 1f, false)
     }
 
     override fun setDisplay(mode: DisplayMode) {
         width = mode.gameWidth
         height = mode.gameHeight
-        glfwSetWindowSize(window, mode.windowWidth, mode.windowHeight)
-        stackPush().use { stack ->
+        appliedMode = mode
+        val (left, top, right, bottom) = decoratedFrame
+        val monitor = glfwGetPrimaryMonitor()
+        val fits = stackPush().use { stack ->
             val areaX = stack.mallocInt(1)
             val areaY = stack.mallocInt(1)
             val areaWidth = stack.mallocInt(1)
             val areaHeight = stack.mallocInt(1)
-            glfwGetMonitorWorkarea(glfwGetPrimaryMonitor(), areaX, areaY, areaWidth, areaHeight)
-            val left = stack.mallocInt(1)
-            val top = stack.mallocInt(1)
-            val right = stack.mallocInt(1)
-            val bottom = stack.mallocInt(1)
-            glfwGetWindowFrameSize(window, left, top, right, bottom)
-            glfwSetWindowPos(
-                window,
-                areaX[0] + left[0] + (areaWidth[0] - (mode.windowWidth + left[0] + right[0])) / 2,
-                areaY[0] + top[0] + (areaHeight[0] - (mode.windowHeight + top[0] + bottom[0])) / 2
-            )
+            glfwGetMonitorWorkarea(monitor, areaX, areaY, areaWidth, areaHeight)
+            val fits = mode.windowWidth + left + right <= areaWidth[0] && mode.windowHeight + top + bottom <= areaHeight[0]
+            // A window too big for the work area with its title bar (such as
+            // one the size of the whole screen) is borderless instead
+            glfwSetWindowAttrib(window, GLFW_DECORATED, if (fits) GLFW_TRUE else GLFW_FALSE)
+            glfwSetWindowSize(window, mode.windowWidth, mode.windowHeight)
+            if (fits) {
+                glfwSetWindowPos(
+                    window,
+                    areaX[0] + left + (areaWidth[0] - (mode.windowWidth + left + right)) / 2,
+                    areaY[0] + top + (areaHeight[0] - (mode.windowHeight + top + bottom)) / 2
+                )
+            } else {
+                // Centred on the screen, or at its top left if it's bigger
+                val monitorX = stack.mallocInt(1)
+                val monitorY = stack.mallocInt(1)
+                glfwGetMonitorPos(monitor, monitorX, monitorY)
+                val video = glfwGetVideoMode(monitor)!!
+                glfwSetWindowPos(
+                    window,
+                    monitorX[0] + maxOf(0, (video.width() - mode.windowWidth) / 2),
+                    monitorY[0] + maxOf(0, (video.height() - mode.windowHeight) / 2)
+                )
+            }
+            fits
         }
-        println("Display: ${mode.label}, a ${mode.windowWidth}x${mode.windowHeight} window")
+        println("Display: ${mode.label}, a ${mode.windowWidth}x${mode.windowHeight} ${if (fits) "window" else "borderless window"}")
     }
 
     private fun fitMonitorWorkArea(): Boolean {
@@ -637,11 +690,19 @@ class LWJGLGameContainer(private val game: Game) : GameContainer {
      * Returns (x, y, scale).
      */
     private fun fitGameArea(areaWidth: Int, areaHeight: Int): Triple<Float, Float, Float> {
-        val scale = minOf(areaWidth.toFloat() / width, areaHeight.toFloat() / height)
+        // A scale a hair off a whole one (the game's size rounded down, from
+        // a screen size that doesn't divide by it exactly) is made whole, so
+        // the pixel art stays sharp (see gameSizeFor)
+        val exactScale = minOf(areaWidth.toFloat() / width, areaHeight.toFloat() / height)
+        val wholeScale = kotlin.math.floor(exactScale)
+        val scale = if (wholeScale >= 1f && exactScale - wholeScale < 0.01f) wholeScale else exactScale
         val x = (areaWidth - width * scale) / 2
         val y = (areaHeight - height * scale) / 2
         return Triple(x, y, scale)
     }
+
+    // The framebuffer size last printed (see updateViewport)
+    private var reportedFramebuffer = 0 to 0
 
     /**
      * Point the OpenGL viewport at the part of the framebuffer the game is
@@ -655,6 +716,12 @@ class LWJGLGameContainer(private val game: Game) : GameContainer {
 
             val (x, y, scale) = fitGameArea(fbWidth[0], fbHeight[0])
             glViewport(x.toInt(), y.toInt(), (width * scale).toInt(), (height * scale).toInt())
+
+            val fb = fbWidth[0] to fbHeight[0]
+            if (fb != reportedFramebuffer) {
+                reportedFramebuffer = fb
+                println("Framebuffer: ${fb.first}x${fb.second}, the game's ${width}x$height (${"%.2f".format(scale)}x)")
+            }
         }
     }
 

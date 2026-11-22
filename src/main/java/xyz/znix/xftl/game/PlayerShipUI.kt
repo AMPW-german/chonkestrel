@@ -378,14 +378,14 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         // dragging a selection box, so the door only opens or closes when
         // it's released without dragging (see mouseUp).
         if (button == Input.MOUSE_LEFT_BUTTON) {
-            pressedDoor = ship.doors.firstOrNull { it.isUnderMouse(x - playerShipPosition.x, y - playerShipPosition.y) }
+            pressedDoor = ship.doors.firstOrNull { it.isUnderMouse(game.toViewX(x) - playerShipPosition.x, game.toViewY(y) - playerShipPosition.y) }
             crewSelectionRectangle = Pair(ConstPoint(x, y), Point(x, y))
             if (pressedDoor != null)
                 return
         }
 
         // Move players if they're right-clicking somewhere
-        val shipMousePos = Point(x, y)
+        val shipMousePos = Point(game.toViewX(x), game.toViewY(y))
         shipMousePos -= playerShipPosition
 
         val roomPoint = Point(shipMousePos)
@@ -575,7 +575,8 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         }
     }
 
-    fun crewScreenPos(crew: AbstractCrew, playerShipPosition: IPoint): IPoint {
+    // Where [crew] is drawn, in the ships' space (see InGameState.getViewScale)
+    fun crewViewPos(crew: AbstractCrew, playerShipPosition: IPoint): IPoint {
         if (crew.room.ship == ship) {
             return ConstPoint(crew.screenX, crew.screenY) + playerShipPosition
         }
@@ -595,9 +596,11 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
             }
         }
 
-        // Check if the physical crewmember is being hovered
-        return mouseX in crewPos.x..crewPos.x + crew.icon.width &&
-                mouseY in crewPos.y..crewPos.y + crew.icon.height
+        // Check if the physical crewmember is being hovered (in the ships' space)
+        val viewX = game.toViewX(mouseX)
+        val viewY = game.toViewY(mouseY)
+        return viewX in crewPos.x..crewPos.x + crew.icon.width &&
+                viewY in crewPos.y..crewPos.y + crew.icon.height
     }
 
     // Called by SlickGame, used for controlling boarders.
@@ -670,7 +673,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
             if (weapon is IRoomTargetingWeapon) {
                 weapons.selectedTargets.targetRoom(id, room, aimingWithAutofire)
             } else if (weapon is BeamBlueprint.BeamInstance) {
-                val mousePos = ConstPoint(gc.input.mouseX, gc.input.mouseY)
+                val mousePos = ConstPoint(game.toViewX(gc.input.mouseX), game.toViewY(gc.input.mouseY))
                 val shipPos = mousePos - game.getEnemyPosition(room.ship)
                 val beam = SelectedTarget.BeamAim(weapon, id, room.ship, shipPos)
                 // A combined beam goes on through the other enemy ships'
@@ -2283,6 +2286,8 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
      * A bulwark's caught anywhere over the cells it stands on.
      */
     private fun findHoveredEnemyUnit(mouseX: Int, mouseY: Int, playerShipPosition: IPoint): AbstractCrew? {
+        val viewX = game.toViewX(mouseX)
+        val viewY = game.toViewY(mouseY)
         val candidates = ArrayList<AbstractCrew>()
         for (opponent in game.opponents) {
             if (!opponent.isInteriorVisible(ship))
@@ -2294,9 +2299,9 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         return candidates.lastOrNull { unit ->
             if (!unit.room.playerHasVision || unit.currentAction == AbstractCrew.Action.DYING)
                 return@lastOrNull false
-            val pos = crewScreenPos(unit, playerShipPosition)
+            val pos = crewViewPos(unit, playerShipPosition)
             val size = ROOM_SIZE * unit.cellsWide
-            mouseX in pos.x until pos.x + size && mouseY in pos.y until pos.y + size
+            viewX in pos.x until pos.x + size && viewY in pos.y until pos.y + size
         }
     }
 
@@ -2334,7 +2339,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
         }
 
         if (beamTargeting != null) {
-            updateBeamTargeting(x, y)
+            updateBeamTargeting(game.toViewX(x), game.toViewY(y))
         }
 
         crewSelectionRectangle?.second?.set(x, y)
@@ -2343,7 +2348,7 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
 
         // Update the door hover markers
         for (door in ship.doors) {
-            door.updateMouseHover(x - playerShipPosition.x, y - playerShipPosition.y)
+            door.updateMouseHover(game.toViewX(x) - playerShipPosition.x, game.toViewY(y) - playerShipPosition.y)
         }
     }
 
@@ -2906,13 +2911,14 @@ class PlayerShipUI(val ship: Ship, private val game: InGameState) {
             if (!crew.playerControllable)
                 continue
 
-            val crewPos = crewScreenPos(crew, playerShipPosition)
+            val crewPos = crewViewPos(crew, playerShipPosition)
 
             @Suppress("IfThenToElvis")
             val hovered = if (rect != null) {
                 // If we're in rectangle mode, check that it intersects the centre of the player's body
+                // (the rectangle's on the screen, and the crew in the ships' space)
                 // TODO also check if the player is selecting the crew name box
-                rect.contains(crewPos.x + ROOM_SIZE / 2f, crewPos.y + ROOM_SIZE / 2f)
+                rect.contains((crewPos.x + ROOM_SIZE / 2f) * game.viewScale, (crewPos.y + ROOM_SIZE / 2f) * game.viewScale)
             } else {
                 // Otherwise check the point overlaps the player
                 isCrewHovered(crew, mouseX, mouseY, crewPos)

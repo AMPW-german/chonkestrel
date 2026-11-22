@@ -68,6 +68,26 @@ class SaveProfile private constructor() {
         }
 
     /**
+     * Whether the jump map shows every connection between the sector's
+     * beacons, not just those from the player's beacon and the hovered one.
+     */
+    var mapShowAllConnections: Boolean = false
+        set(value) {
+            field = value
+            dirty = true
+        }
+
+    /**
+     * Whether the jump map shows, with dim lines, where the Rebel fleet's
+     * front will be after each of the next jumps.
+     */
+    var mapShowFleetForecast: Boolean = false
+        set(value) {
+            field = value
+            dirty = true
+        }
+
+    /**
      * Set to true if this profile needs saving.
      */
     var dirty = false
@@ -241,6 +261,11 @@ class SaveProfile private constructor() {
             display.setAttribute("windowHeight", height.toString())
         }
 
+        val map = Element("map")
+        root.addContent(map)
+        map.setAttribute("showAllConnections", mapShowAllConnections.toString())
+        map.setAttribute("showFleetForecast", mapShowFleetForecast.toString())
+
         if (topGames.isNotEmpty()) {
             val games = Element("topGames")
             root.addContent(games)
@@ -309,6 +334,11 @@ class SaveProfile private constructor() {
         if (displayWidth != null && displayHeight != null) {
             displayWindowSize = displayWidth to displayHeight
         }
+
+        // (an older profile has none)
+        val map = root.getChild("map")
+        mapShowAllConnections = map?.getAttributeValue("showAllConnections")?.toBoolean() ?: false
+        mapShowFleetForecast = map?.getAttributeValue("showFleetForecast")?.toBoolean() ?: false
 
         topGames = root.getChild("topGames")?.getChildren("game")?.mapNotNull { GameRecord.loadFromXML(it) }
             ?.sortedByDescending { it.score }?.take(GameRecord.TOP_GAMES) ?: emptyList()

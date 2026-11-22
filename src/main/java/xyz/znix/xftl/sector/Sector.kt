@@ -381,9 +381,17 @@ class Sector {
      * How far the rebel fleet advances when the player jumps from a beacon,
      * with a ship of the given size.
      */
-    fun getFleetAdvanceFor(beacon: Beacon, playerShipSize: Int): Int {
+    fun getFleetAdvanceFor(beacon: Beacon, playerShipSize: Int): Int =
+        getFleetAdvance(beacon.isNebula, playerShipSize, fleetAdvanceModifier)
+
+    /**
+     * How far the rebel fleet advances when the player jumps from a nebula
+     * beacon or not, with a ship of the given size, while the
+     * [fleetAdvanceModifier] is [modifier] (to forecast later jumps, see JumpWindow).
+     */
+    fun getFleetAdvance(fromNebula: Boolean, playerShipSize: Int, modifier: Int): Int {
         val base = baseFleetAdvance(
-            beacon.isNebula,
+            fromNebula,
             info.sectorClass == GameMap.SectorClass.NEBULA,
             playerShipSize
         )
@@ -391,8 +399,8 @@ class Sector {
         // (faster in a boss's sector, see SectorType.fleetSpeed)
         val advance = (base * type.fleetSpeed).toInt()
         return when {
-            fleetAdvanceModifier < 0 -> 0
-            fleetAdvanceModifier > 0 -> advance * 2
+            modifier < 0 -> 0
+            modifier > 0 -> advance * 2
             else -> advance
         }
     }

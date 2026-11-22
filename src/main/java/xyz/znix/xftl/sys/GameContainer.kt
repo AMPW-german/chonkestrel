@@ -52,6 +52,13 @@ interface GameContainer {
     val currentDisplayMode: DisplayMode? get() = null
 
     /**
+     * The size the game's shown at in a [windowWidth] by [windowHeight]
+     * window (in the screen's units), such as the one saved in the profile,
+     * whether or not it's one of [displayModes] or fits on the screen.
+     */
+    fun displayModeForWindow(windowWidth: Int, windowHeight: Int): DisplayMode? = null
+
+    /**
      * Change the game's size and its window's, straight away.
      */
     fun setDisplay(mode: DisplayMode) {}
@@ -59,21 +66,28 @@ interface GameContainer {
 
 /**
  * A size the game can be shown at: the game's own size (what it lays its
- * interface out in, at least 1920x1080: bigger screens scale it up), its
+ * interface out in, at least 1920x1080: screens at least twice that scale
+ * it up by a whole number of times), its
  * window's size on the screen (in the screen's units: points, on a Retina
  * screen), and how many screen pixels that is. [recommended] is the size
- * it started with.
+ * it started with, and [native] is the main screen's own resolution.
  */
 data class DisplayMode(
     val gameWidth: Int, val gameHeight: Int,
     val windowWidth: Int, val windowHeight: Int,
     val pixelWidth: Int, val pixelHeight: Int,
     val retina: Boolean, val recommended: Boolean,
+    val native: Boolean = false,
 ) {
     val label: String
         get() = "${pixelWidth}x$pixelHeight" +
                 (if (retina) " (Retina)" else "") +
-                (if (recommended) " (Recommended)" else "")
+                (if (recommended) " (Default)" else "") +
+                (if (native) " (Native, recommended)" else "")
+
+    /** Whether this is at least the smallest size the interface fits in. */
+    val isLargeEnough: Boolean
+        get() = pixelWidth >= ScreenTooSmallState.MIN_WIDTH && pixelHeight >= ScreenTooSmallState.MIN_HEIGHT
 
     fun sameAs(other: DisplayMode?): Boolean = other != null && gameWidth == other.gameWidth &&
             gameHeight == other.gameHeight && windowWidth == other.windowWidth && windowHeight == other.windowHeight
