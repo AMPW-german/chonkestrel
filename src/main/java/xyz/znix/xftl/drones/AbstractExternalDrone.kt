@@ -200,7 +200,12 @@ abstract class AbstractExternalDrone(
         targetShip = next
         targetShip.externalDrones.add(this)
         flightController.init()
+        onTargetShipChanged()
         coopTargetSwitchDelay.reset()
+    }
+
+    /** Update any target-ship-specific attack state after [targetShip] changes. */
+    protected open fun onTargetShipChanged() {
     }
 
     override fun destroy() {

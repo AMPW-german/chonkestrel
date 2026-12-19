@@ -2,6 +2,7 @@ package xyz.znix.xftl.systems
 
 import org.jdom2.Element
 import xyz.znix.xftl.*
+import xyz.znix.xftl.ai.RandomizedTargetCycle
 import xyz.znix.xftl.augments.AugmentBlueprint
 import xyz.znix.xftl.crew.Skill
 import xyz.znix.xftl.game.InGameState
@@ -18,10 +19,17 @@ import xyz.znix.xftl.weapons.AbstractWeaponInstance
 import xyz.znix.xftl.weapons.BeamBlueprint
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.random.Random
 
 class Artillery(blueprint: SystemBlueprint) : MainSystem(blueprint) {
 
     private lateinit var weapon: AbstractWeaponInstance
+
+    internal val coopTargetCycle = RandomizedTargetCycle<Ship>(Random.Default)
+
+    /** The player hull this enemy artillery is currently aimed at in headless co-op. */
+    internal var currentCoopTarget: Ship? = null
+        private set
 
     // Charging appears to work in vanilla based on preserving your charge
     // progress fraction while changing power. This means that if you charge
@@ -94,6 +102,7 @@ class Artillery(blueprint: SystemBlueprint) : MainSystem(blueprint) {
 
     override fun update(dt: Float) {
         super.update(dt)
+        updateCoopTarget(dt)
 
         if (powerSelected <= 0) {
             chargeProgress -= dt / DISCHARGE_TIME
@@ -212,17 +221,33 @@ class Artillery(blueprint: SystemBlueprint) : MainSystem(blueprint) {
     // The ships still to be shot at in the last volley (see nextTargets)
     private val pendingTargets = ArrayDeque<Ship>()
 
+    private fun updateCoopTarget(dt: Float) {
+        val coopShips = ship.sys.getHeadlessCoopPlayerShips()
+        if (ship.isPlayerShip || ship.sys.isAlly(ship) || coopShips.size <= 1) {
+            currentCoopTarget = null
+            return
+        }
+
+        val candidates = coopShips.filter { !it.isDead && ship.sys.isEnemyOf(ship, it) }
+        currentCoopTarget = coopTargetCycle.update(dt, candidates)
+    }
+
     /**
-     * The ships the next volley's for: an enemy's at the player; the
-     * player's take the enemy ships still fighting in turn, each of the
-     * player's volleys (from any of its artillery) starting at the next one,
-     * so with several artillery systems and several enemies they're all shot
-     * at. At five bars, a volley's at two of them, and at six at three (see
-     * [SHIPS_PER_VOLLEY]), if there are that many, fired one after another.
+     * The ships the next volley's for. In headless co-op, each enemy artillery
+     * independently follows the same randomized retargeting rules as the ship
+     * AI. Outside it, an enemy's is at the player; the player's take the enemy
+     * ships still fighting in turn, each of the player's volleys (from any of
+     * its artillery) starting at the next one, so with several artillery
+     * systems and several enemies they're all shot at. At five bars, a
+     * volley's at two of them, and at six at three (see [SHIPS_PER_VOLLEY]),
+     * if there are that many, fired one after another.
      */
     private fun nextTargets(): List<Ship> {
-        if (!ship.isPlayerShip)
+        if (!ship.isPlayerShip) {
+            if (!ship.sys.isAlly(ship) && ship.sys.getHeadlessCoopPlayerShips().size > 1)
+                return listOfNotNull(currentCoopTarget)
             return listOfNotNull(ship.sys.getEnemyOf(ship))
+        }
         val targets = playerTargets()
         if (targets.isEmpty())
             return emptyList()
@@ -235,8 +260,14 @@ class Artillery(blueprint: SystemBlueprint) : MainSystem(blueprint) {
         ship.sys.opponents.filter { it.hostile && !it.ship.isGone }.map { it.ship }
 
     // Whether a ship left in the volley's still there to shoot at
-    private fun isStillATarget(target: Ship): Boolean =
-        if (ship.isPlayerShip) target in playerTargets() else target == ship.sys.getEnemyOf(ship)
+    private fun isStillATarget(target: Ship): Boolean {
+        if (ship.isPlayerShip)
+            return target in playerTargets()
+        val coopShips = ship.sys.getHeadlessCoopPlayerShips()
+        if (!ship.sys.isAlly(ship) && coopShips.size > 1)
+            return target in coopShips && !target.isDead && ship.sys.isEnemyOf(ship, target)
+        return target == ship.sys.getEnemyOf(ship)
+    }
 
     private fun fireAt(targetShip: Ship) {
         if (ship.sys.debugFlags.noEnemyFire.set && !ship.isPlayerShip)

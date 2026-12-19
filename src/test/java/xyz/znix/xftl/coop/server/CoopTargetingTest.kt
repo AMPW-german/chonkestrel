@@ -21,6 +21,7 @@ import xyz.znix.xftl.crew.CrewBlueprint
 import xyz.znix.xftl.crew.CrewCrystal
 import xyz.znix.xftl.crew.CrewSlug
 import xyz.znix.xftl.crew.Skill
+import xyz.znix.xftl.drones.CombatDrone
 import xyz.znix.xftl.drones.DelayedTargetSwitch
 import xyz.znix.xftl.drones.HullRepairDrone
 import xyz.znix.xftl.game.Difficulty
@@ -32,6 +33,7 @@ import xyz.znix.xftl.systems.MindControl
 import xyz.znix.xftl.systems.SelectedTarget
 import xyz.znix.xftl.systems.SystemBlueprint
 import xyz.znix.xftl.testkit.InGameTest
+import xyz.znix.xftl.weapons.AbstractProjectile
 import xyz.znix.xftl.weapons.BeamBlueprint
 import xyz.znix.xftl.weapons.DroneBlueprint
 import xyz.znix.xftl.testkit.addCrew
@@ -78,6 +80,91 @@ class CoopTargetingTest {
         assertEquals(2, switch.update(2, 3, 0.5f))
         assertEquals(2, switch.update(2, 4, 0.5f))
         assertTrue(switch.update(2, 4, 0.5f) == 4)
+    }
+
+    @Test
+    fun enemyArtilleryUsesIndependentRetargetingCyclesAcrossCoopPlayerHulls() {
+        val kit = coopBattleKit(enemyShip = "COOP_ARTILLERY_ENEMY")
+        val ally = kit.state.addHeadlessCoopAlly(2, "PLAYER_SHIP_COOP_TEST")
+        val enemy = kit.state.enemy!!
+        assertEquals(2, enemy.artillery.size)
+        assertTrue(enemy.artillery[0].coopTargetCycle !== enemy.artillery[1].coopTargetCycle)
+        val playerHulls = listOf(kit.player, ally)
+        val runtime = HeadlessBattleRuntime(
+            kit.state,
+            seatShips = mapOf(1 to kit.player, 2 to ally),
+        )
+
+        val targetSets = enemy.artillery.map { mutableSetOf<Ship>() }
+        val projectileTargets = mutableSetOf<Ship>()
+        var elapsed = 0f
+        val tick = 1f / HeadlessBattleRuntime.TICKS_PER_SECOND
+        while (elapsed < 22f && (targetSets.any { it.size < 2 } || projectileTargets.size < 2)) {
+            runtime.advance(1.0 / HeadlessBattleRuntime.TICKS_PER_SECOND)
+            elapsed += tick
+            enemy.artillery.forEachIndexed { index, artillery ->
+                artillery.currentCoopTarget?.let(targetSets[index]::add)
+            }
+            projectileTargets += (playerHulls + enemy).flatMap { it.projectiles }
+                .mapNotNull { (it as? AbstractProjectile)?.targetShip }
+                .filter { it in playerHulls }
+        }
+
+        for (targets in targetSets) {
+            assertEquals(playerHulls.toSet(), targets)
+        }
+        assertEquals(playerHulls.toSet(), projectileTargets)
+    }
+
+    @Test
+    fun hostileCombatDronesFollowRotatingTargetsAndRetargetRooms() {
+        val kit = coopBattleKit(enemyShip = "COOP_DRONE_ENEMY")
+        kit.state.blueprintManager.finishLoading(kit.state.content)
+        val ally = kit.state.addHeadlessCoopAlly(2, "PLAYER_SHIP_COOP_TEST")
+        val enemy = kit.state.enemy!!
+        val playerHulls = listOf(kit.player, ally)
+        val runtime = HeadlessBattleRuntime(
+            kit.state,
+            seatShips = mapOf(1 to kit.player, 2 to ally),
+        )
+
+        var drone: CombatDrone? = null
+        var elapsed = 0f
+        while (drone == null && elapsed < 5f) {
+            runtime.advance(1.0 / HeadlessBattleRuntime.TICKS_PER_SECOND)
+            elapsed += 1f / HeadlessBattleRuntime.TICKS_PER_SECOND
+            drone = enemy.droneSystems.flatMap { it.drones.filterNotNull() }
+                .mapNotNull { it.instance as? CombatDrone }
+                .firstOrNull()
+        }
+        assertNotNull(drone)
+        val combatDrone = drone!!
+
+        val targets = mutableSetOf<Ship>()
+        while (elapsed < 26f && targets.size < 2) {
+            runtime.advance(1.0 / HeadlessBattleRuntime.TICKS_PER_SECOND)
+            elapsed += 1f / HeadlessBattleRuntime.TICKS_PER_SECOND
+            targets += combatDrone.targetShip
+            assertTrue(combatDrone.target.ship === combatDrone.targetShip)
+        }
+
+        assertEquals(playerHulls.toSet(), targets)
+    }
+
+    @Test
+    fun enemyTeleporterCanReceiveBoardersFromRemoteCoopHulls() {
+        val kit = coopBattleKit(enemyShip = "COOP_TELEPORT_ENEMY")
+        val ally = kit.state.addHeadlessCoopAlly(2, "PLAYER_SHIP_COOP_TEST")
+        val enemy = kit.state.enemy!!
+        val teleporter = enemy.teleporter!!
+        enemy.updateAvailablePower()
+        teleporter.increasePower()
+        kit.addCrew(ally, ally.rooms.first(), AbstractCrew.SlotType.INTRUDER, owner = enemy)
+
+        assertTrue(
+            "power=${teleporter.powerSelected}, available=${enemy.powerAvailable}, opponents=${enemy.sys.getOpponentShips(enemy).size}",
+            teleporter.isReceiveAvailable,
+        )
     }
 
     @Test
@@ -1385,6 +1472,17 @@ private const val COOP_BLUEPRINTS = """
         <iconImage>dummy_anim</iconImage>
         <image>dummy_anim</image>
     </weaponBlueprint>
+    <weaponBlueprint name="TEST_COOP_ARTILLERY_LASER">
+        <type>LASER</type>
+        <cooldown>1</cooldown>
+        <damage>1</damage>
+        <shots>1</shots>
+        <speed>100</speed>
+        <power>1</power>
+        <weaponArt>generic_test_weapon</weaponArt>
+        <iconImage>dummy_anim</iconImage>
+        <image>dummy_anim</image>
+    </weaponBlueprint>
     <crewBlueprint name="repair">
         <cost>1</cost>
     </crewBlueprint>
@@ -1437,6 +1535,13 @@ private const val COOP_BLUEPRINTS = """
         <cost>1</cost>
         <upgradeCost/>
     </systemBlueprint>
+    <systemBlueprint name="artillery">
+        <type>artillery</type>
+        <startPower>1</startPower>
+        <maxPower>1</maxPower>
+        <cost>1</cost>
+        <upgradeCost/>
+    </systemBlueprint>
     <droneBlueprint name="DRONE_HACKING">
         <type>HACKING</type>
         <power>0</power>
@@ -1451,6 +1556,13 @@ private const val COOP_BLUEPRINTS = """
         <power>1</power>
         <speed>5</speed>
         <droneImage>test_ship_repair</droneImage>
+    </droneBlueprint>
+    <droneBlueprint name="TEST_COOP_COMBAT">
+        <type>COMBAT</type>
+        <power>1</power>
+        <speed>20</speed>
+        <droneImage>test_combat</droneImage>
+        <weaponBlueprint>TEST_COOP_LASER</weaponBlueprint>
     </droneBlueprint>
     <shipBlueprint name="PLAYER_SHIP_COOP_TEST" layout="test_ship" img="test_ship">
         <health amount="30"/>
@@ -1558,6 +1670,42 @@ private const val COOP_BLUEPRINTS = """
             <mind power="1" max="3" room="3"/>
         </systemList>
     </shipBlueprint>
+    <shipBlueprint name="COOP_ARTILLERY_ENEMY_SHIP" layout="test_ship" img="test_ship">
+        <health amount="30"/>
+        <maxPower amount="30"/>
+        <systemList>
+            <oxygen power="1" max="1" room="0"/>
+            <pilot power="1" max="1" room="1"/>
+            <engines power="1" max="1" room="2"/>
+            <artillery power="1" max="1" room="4" weapon="TEST_COOP_ARTILLERY_LASER"/>
+            <artillery power="1" max="1" room="5" weapon="TEST_COOP_ARTILLERY_LASER"/>
+        </systemList>
+    </shipBlueprint>
+    <shipBlueprint name="COOP_DRONE_ENEMY_SHIP" layout="test_ship" img="test_ship">
+        <health amount="30"/>
+        <maxPower amount="30"/>
+        <droneSlots>1</droneSlots>
+        <systemList>
+            <oxygen power="1" max="1" room="0"/>
+            <pilot power="1" max="1" room="1"/>
+            <engines power="1" max="1" room="2"/>
+            <drones power="1" max="1" room="4"/>
+        </systemList>
+        <xftlDrone name="TEST_COOP_COMBAT"/>
+        <droneList count="1" drones="5">
+            <drone name="TEST_COOP_COMBAT"/>
+        </droneList>
+    </shipBlueprint>
+    <shipBlueprint name="COOP_TELEPORT_ENEMY_SHIP" layout="test_ship" img="test_ship">
+        <health amount="30"/>
+        <maxPower amount="30"/>
+        <systemList>
+            <oxygen power="1" max="1" room="0"/>
+            <pilot power="1" max="1" room="1"/>
+            <engines power="1" max="1" room="2"/>
+            <teleporter power="1" max="1" room="5"/>
+        </systemList>
+    </shipBlueprint>
     <shipBlueprint name="PLAYER_SHIP_COOP_SENSOR_TEST" layout="test_ship" img="test_ship">
         <health amount="30"/>
         <maxPower amount="30"/>
@@ -1602,7 +1750,7 @@ private val COOP_CREW_ANIMATION_NAMES =
 private val COOP_ANIMATIONS = (
         COOP_CREW_ANIMATION_NAMES.map { "repair_$it" } +
                 COOP_CREW_ANIMATION_NAMES.map { "crystal_$it" } +
-                listOf("fire_large", "drone_hack_fly", "drone_hack_land", "drone_hack_extend", "explosion_random")
+                listOf("fire_large", "drone_hack_fly", "drone_hack_land", "drone_hack_extend", "explosion_random", "explosion_missile1")
         ).joinToString("\n", "<FTL>\n", "\n</FTL>") {
         """<anim name="$it"><sheet>dummy_sheet</sheet><desc length="1" x="0" y="0"/><time>1</time></anim>"""
     }
@@ -1618,6 +1766,9 @@ private const val COOP_EVENTS = """
     </ship>
     <ship name="COOP_CLOAK_ENEMY" blueprint="COOP_CLOAK_ENEMY_SHIP"/>
     <ship name="COOP_ARMED_ENEMY" blueprint="COOP_ARMED_ENEMY_SHIP"/>
+    <ship name="COOP_ARTILLERY_ENEMY" blueprint="COOP_ARTILLERY_ENEMY_SHIP"/>
+    <ship name="COOP_DRONE_ENEMY" blueprint="COOP_DRONE_ENEMY_SHIP"/>
+    <ship name="COOP_TELEPORT_ENEMY" blueprint="COOP_TELEPORT_ENEMY_SHIP"/>
     <ship name="COOP_MIND_ENEMY" blueprint="COOP_MIND_ENEMY_SHIP"/>
 </FTL>
 """

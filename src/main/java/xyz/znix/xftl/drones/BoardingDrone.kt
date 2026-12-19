@@ -52,11 +52,16 @@ class BoardingDrone(type: DroneBlueprint) : AbstractIndoorsDrone(type) {
     val boardingShip: Ship? get() = boardedRoom?.ship
 
     private fun launchDroneProjectile() {
-        // There may be several enemy ships, so spread the drones out. Never
-        // to a ship with a super shield up, which would destroy them (see
-        // Drones, which doesn't launch any if every ship has one).
+        // There may be several enemy ships. In co-op, follow the owner ship's
+        // rotating target; otherwise spread the drones out. Never go to a
+        // ship with a super shield up, which would destroy them (see Drones,
+        // which doesn't launch any if every ship has one).
         val ships = boardableShips(ownerShip).ifEmpty { ownerShip.sys.getOpponentShips(ownerShip) }
-        val enemyShip = ships.minBy { ship -> ship.externalDrones.count { it.ownerShip == ownerShip } }
+        val ownerTarget = if (ownerShip.sys.getHeadlessCoopPlayerShips().size > 1) {
+            ownerShip.sys.opponentFor(ownerShip)?.ai?.player
+                ?.takeIf { it in ships && !it.isDead && ownerShip.sys.isEnemyOf(ownerShip, it) }
+        } else null
+        val enemyShip = ownerTarget ?: ships.minBy { ship -> ship.externalDrones.count { it.ownerShip == ownerShip } }
         val target = enemyShip.rooms.random()
         projectile = FlyingDrone(target)
 

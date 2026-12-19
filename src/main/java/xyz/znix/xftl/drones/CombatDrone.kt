@@ -27,7 +27,8 @@ class CombatDrone(type: DroneBlueprint) : AbstractExternalDrone(type, true) {
 
     private var fireTimer: Float = 0f
 
-    private lateinit var target: Room
+    internal lateinit var target: Room
+        private set
 
     init {
         requireNotNull(type.weaponBlueprint) { "Missing weapon blueprint for combat drone '${type.name}'" }
@@ -48,6 +49,11 @@ class CombatDrone(type: DroneBlueprint) : AbstractExternalDrone(type, true) {
         flightController.pauseStopTime = 0.5f
 
         pickNewTarget()
+    }
+
+    override fun onTargetShipChanged() {
+        if (::target.isInitialized)
+            pickNewTarget()
     }
 
     override fun renderExternal(g: Graphics) {

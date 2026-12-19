@@ -160,7 +160,8 @@ class FriendlyCrewAI(private val ship: Ship) {
         var teleportForceRecv = false
         // (the Zoltan Shield Bypass teleports through a super shield)
         val bypass = ship.hasAugment(AugmentBlueprint.ZOLTAN_BYPASS)
-        if (teleporter != null && !ship.isPlayerShip && (bypass || ship.sys.getEnemyOf(ship)?.superShield == 0)) {
+        val teleportTarget = currentEnemyTarget()
+        if (teleporter != null && !ship.isPlayerShip && (bypass || teleportTarget?.superShield == 0)) {
             // Don't create more tasks than the teleporter can fit.
             var toSend = getNumMoreBoarders().coerceAtMost(teleporter.room!!.cellCount)
 
@@ -429,6 +430,18 @@ class FriendlyCrewAI(private val ship: Ship) {
         return room.doors.isEmpty()
     }
 
+    /** The hull this ship's AI is currently fighting, in headless co-op. */
+    private fun currentEnemyTarget(): Ship? {
+        val coopShips = ship.sys.getHeadlessCoopPlayerShips()
+        if (!ship.sys.isAlly(ship) && coopShips.size > 1) {
+            val target = ship.sys.opponentFor(ship)?.ai?.player
+            if (target != null && !target.isDead && ship.sys.isEnemyOf(ship, target))
+                return target
+            return coopShips.firstOrNull { !it.isDead && ship.sys.isEnemyOf(ship, it) }
+        }
+        return ship.sys.getEnemyOf(ship)
+    }
+
     private fun getNumMoreBoarders(): Int {
         // See the original XFTL's doc/ship-ai for information about this.
 
@@ -454,7 +467,7 @@ class FriendlyCrewAI(private val ship: Ship) {
      */
     private fun doTeleportSend(): String? {
         val teleporter = ship.teleporter!!
-        val enemy = ship.sys.getEnemyOf(ship) ?: return "there's no ship to board"
+        val enemy = currentEnemyTarget() ?: return "there's no ship to board"
 
         // Check that there aren't any crew still pathing to the teleporter
         for (crew in aiCrew) {
@@ -496,11 +509,11 @@ class FriendlyCrewAI(private val ship: Ship) {
 
         val teleporter = ship.teleporter ?: return
 
-        val enemy = ship.sys.getEnemyOf(ship) ?: return
-        // Only this ship's own boarders: with several enemy ships, each
-        // would otherwise go for the same one, which only its own ship's
+        // Only this ship's own boarders, on any player hull they may have
+        // been sent to in co-op: with several enemy ships, each would
+        // otherwise go for the same one, which only its own ship's
         // teleporter can take home
-        val boarders = enemy.crew.filterIsInstance<LivingCrew>()
+        val boarders = ship.sys.getOpponentShips(ship).flatMap { it.crew }.filterIsInstance<LivingCrew>()
             .filter { it.mode == AbstractCrew.SlotType.INTRUDER && it.ownerShip == ship }
 
         val minHealthFraction = when (ship.type.boardingStrategy) {

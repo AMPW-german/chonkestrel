@@ -60,7 +60,7 @@ class Teleporter(blueprint: SystemBlueprint) : MainSystem(blueprint) {
             // from it. The player may be fighting several ships.
             val others = when {
                 ship.isPlayerShip -> ship.sys.allEnemyShips
-                else -> listOf(ship.sys.player)
+                else -> ship.sys.getOpponentShips(ship)
             }
 
             // If this is somehow run from a ship that's at a different beacon
